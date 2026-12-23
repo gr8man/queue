@@ -20,12 +20,12 @@ use CodeIgniter\Queue\Config\Queue as QueueConfig;
 use CodeIgniter\Queue\Entities\QueueJob;
 use CodeIgniter\Queue\Enums\Status;
 use CodeIgniter\Queue\Events\QueueEventManager;
+use CodeIgniter\Queue\Exceptions\QueueException;
 use CodeIgniter\Queue\Payloads\Payload;
 use CodeIgniter\Queue\Payloads\PayloadMetadata;
 use CodeIgniter\Queue\QueuePushResult;
 use Exception;
 use Predis\Client;
-use Predis\Command\Processor\KeyPrefixProcessor;
 use RuntimeException;
 use Throwable;
 
@@ -204,22 +204,24 @@ class PredisHandler extends BaseHandler
 
     /**
      * Delete queue jobs
+     *
+     * @throws QueueException
      */
     public function clear(?string $queue = null): bool
     {
-        try {
-            if ($queue !== null) {
-                // Reject glob metacharacters before building the key pattern.
-                $this->validateQueue($queue);
-            }
+        if ($queue !== null) {
+            // Reject glob metacharacters before building the key pattern.
+            $this->validateQueue($queue);
+        }
 
+        try {
             $pattern = $queue === null ? 'queues:*' : "queues:{$queue}:*";
             $keys    = $this->predis->keys($pattern);
 
             if ($keys !== []) {
                 // KEYS returns full key names, including the client prefix.
                 // DEL would apply the prefix again, so strip it first.
-                $prefix = $this->getKeyPrefix();
+                $prefix = (string) ($this->config->predis['prefix'] ?? '');
 
                 if ($prefix !== '') {
                     $keys = array_map(
@@ -243,25 +245,5 @@ class PredisHandler extends BaseHandler
         );
 
         return true;
-    }
-
-    /**
-     * Get the key prefix configured for the Predis client.
-     */
-    private function getKeyPrefix(): string
-    {
-        $options = $this->predis->getOptions();
-
-        if (! $options->defined('prefix')) {
-            return '';
-        }
-
-        $prefix = $options->prefix;
-
-        if ($prefix instanceof KeyPrefixProcessor) {
-            return (string) $prefix->getPrefix();
-        }
-
-        return '';
     }
 }

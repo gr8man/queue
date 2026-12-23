@@ -20,6 +20,7 @@ use CodeIgniter\Queue\Config\Queue as QueueConfig;
 use CodeIgniter\Queue\Entities\QueueJob;
 use CodeIgniter\Queue\Enums\Status;
 use CodeIgniter\Queue\Events\QueueEventManager;
+use CodeIgniter\Queue\Exceptions\QueueException;
 use CodeIgniter\Queue\Payloads\Payload;
 use CodeIgniter\Queue\Payloads\PayloadMetadata;
 use CodeIgniter\Queue\QueuePushResult;
@@ -243,16 +244,16 @@ class RedisHandler extends BaseHandler
     /**
      * Delete queue jobs
      *
-     * @throws RedisException
+     * @throws QueueException|RedisException
      */
     public function clear(?string $queue = null): bool
     {
-        try {
-            if ($queue !== null) {
-                // Reject glob metacharacters before building the key pattern.
-                $this->validateQueue($queue);
-            }
+        if ($queue !== null) {
+            // Reject glob metacharacters before building the key pattern.
+            $this->validateQueue($queue);
+        }
 
+        try {
             $pattern = $queue === null ? 'queues:*' : "queues:{$queue}:*";
             $keys    = $this->redis->keys($pattern);
 
@@ -265,7 +266,7 @@ class RedisHandler extends BaseHandler
             if ($keys !== []) {
                 // KEYS returns full key names, including the client prefix.
                 // DEL would apply the prefix again, so strip it first.
-                $prefix = $this->normalizePrefix($this->redis->getOption(Redis::OPT_PREFIX));
+                $prefix = (string) ($this->config->redis['prefix'] ?? '');
 
                 if ($prefix !== '') {
                     $prefixLength = strlen($prefix);
@@ -295,13 +296,5 @@ class RedisHandler extends BaseHandler
         );
 
         return true;
-    }
-
-    /**
-     * Normalize the value returned by Redis::getOption() to a string prefix.
-     */
-    private function normalizePrefix(mixed $prefix): string
-    {
-        return is_string($prefix) ? $prefix : '';
     }
 }

@@ -19,6 +19,7 @@ use CodeIgniter\Queue\Exceptions\QueueException;
 use CodeIgniter\Queue\Handlers\PredisHandler;
 use CodeIgniter\Test\ReflectionHelper;
 use Exception;
+use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionException;
 use Tests\Support\Config\Queue as QueueConfig;
 use Tests\Support\Database\Seeds\TestRedisQueueSeeder;
@@ -396,14 +397,28 @@ final class PredisHandlerTest extends TestCase
         $this->assertCount(0, $predis->keys('queues:*'));
     }
 
-    public function testClearWithInvalidQueueNameReturnsFalse(): void
+    #[DataProvider('provideClearWithInvalidQueueNameThrowsException')]
+    public function testClearWithInvalidQueueNameThrowsException(string $invalidQueue, string $expectedMessage): void
     {
-        $handler = new PredisHandler($this->config);
+        $this->expectException(QueueException::class);
+        $this->expectExceptionMessage($expectedMessage);
 
-        $this->assertFalse($handler->clear('queue*'));
-        $this->assertFalse($handler->clear('queue?'));
-        $this->assertFalse($handler->clear('queue!invalid'));
-        $this->assertFalse($handler->clear(str_repeat('a', 65)));
+        $handler = new PredisHandler($this->config);
+        $handler->clear($invalidQueue);
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function provideClearWithInvalidQueueNameThrowsException(): iterable
+    {
+        yield 'wildcard asterisk' => ['queue*', 'The queue name should consists only lowercase letters or numbers.'];
+
+        yield 'wildcard question mark' => ['queue?', 'The queue name should consists only lowercase letters or numbers.'];
+
+        yield 'exclamation mark' => ['queue!invalid', 'The queue name should consists only lowercase letters or numbers.'];
+
+        yield 'too long' => [str_repeat('a', 65), 'The queue name is too long. It should be no longer than 64 letters.'];
     }
 
     /**
