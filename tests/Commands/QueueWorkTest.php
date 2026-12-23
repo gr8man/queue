@@ -178,7 +178,7 @@ final class QueueWorkTest extends CLITestCase
         ]);
     }
 
-    public function testRunWithChainedJobWhenDoneFailsDoesNotDispatchNextJob(): void
+    public function testRunWithChainedJobWhenDoneFailsOnRabbitMQDoesNotDispatchNextJob(): void
     {
         Time::setTestNow('2023-12-19 14:15:16');
 
@@ -186,8 +186,9 @@ final class QueueWorkTest extends CLITestCase
 
         $mockHandler = $this->getMockBuilder(DatabaseHandler::class)
             ->setConstructorArgs([config('Queue')])
-            ->onlyMethods(['done', 'push'])
+            ->onlyMethods(['name', 'done', 'push'])
             ->getMock();
+        $mockHandler->method('name')->willReturn('rabbitmq');
         $mockHandler->method('done')->willReturn(false);
         $mockHandler->expects($this->never())->method('push');
 
@@ -201,10 +202,41 @@ final class QueueWorkTest extends CLITestCase
 
         CITestStreamFilter::removeOutputFilter();
 
-        $this->assertStringContainsString('The processing of this job was successful', $output);
+        $this->assertStringNotContainsString('The processing of this job was successful', $output);
         $this->assertStringNotContainsString('Chained job:', $output);
         $this->assertLogContains('error', 'failed to mark job');
         $this->dontSeeInDatabase('queue_jobs', ['queue' => 'queue']);
+    }
+
+    public function testRunWithDoneThrowingExceptionDoesNotFailOrRetryCurrentJob(): void
+    {
+        Time::setTestNow('2023-12-19 14:15:16');
+
+        $this->fakeChainedJob();
+
+        $mockHandler = $this->getMockBuilder(DatabaseHandler::class)
+            ->setConstructorArgs([config('Queue')])
+            ->onlyMethods(['done', 'failed', 'later'])
+            ->getMock();
+        $mockHandler->method('done')->willThrowException(new RuntimeException('Storage connection lost'));
+        $mockHandler->expects($this->never())->method('failed');
+        $mockHandler->expects($this->never())->method('later');
+
+        Services::injectMock('queue', $mockHandler);
+
+        CITestStreamFilter::registration();
+        CITestStreamFilter::addOutputFilter();
+
+        $this->assertNotFalse(command('queue:work test sleep 1 --stop-when-empty'));
+        $output = $this->parseOutput(CITestStreamFilter::$buffer);
+
+        CITestStreamFilter::removeOutputFilter();
+
+        $this->assertStringContainsString('The processing of this job was successful', $output);
+        $this->assertStringContainsString('Chained job: success has been placed in the queue: queue', $output);
+        $this->assertStringNotContainsString('The processing of this job failed', $output);
+        $this->assertLogContains('error', 'Storage connection lost');
+        $this->seeInDatabase('queue_jobs', ['queue' => 'queue']);
     }
 
     public function testRunWithChainedJobWhenDispatchThrowsExceptionDoesNotFailOrRetryCurrentJob(): void
@@ -234,7 +266,7 @@ final class QueueWorkTest extends CLITestCase
         $this->assertStringContainsString('The processing of this job was successful', $output);
         $this->assertStringContainsString('The next job in the chain could not be queued.', $output);
         $this->assertStringNotContainsString('The processing of this job failed', $output);
-        $this->assertLogContains('error', 'Queue: failed to process the next job in the chain: Push service unavailable');
+        $this->assertLogContains('error', 'Queue: failed to process the next job in the chain (success in queue queue): Push service unavailable');
     }
 
     public function testRunWithChainedJobWhenPushReturnsFailureShowsWarning(): void
