@@ -160,6 +160,9 @@ class QueueJobModel extends Model
         $builder = $this->setPriority($builder, $priority);
         $sql     = $builder->getCompiledSelect();
 
+        $row       = null;
+        $committed = false;
+
         try {
             $query = $this->db->query($this->skipLocked($sql));
 
@@ -176,20 +179,21 @@ class QueueJobModel extends Model
 
             // Change status. The job must not be processed unless the
             // reservation is confirmed by exactly one affected row.
-            $updated = $this->update($row->id, ['status' => Status::RESERVED->value]);
+            $updated = $this->builder()
+                ->where('id', $row->id)
+                ->where('status', Status::PENDING->value)
+                ->update(['status' => Status::RESERVED->value]);
 
             if ($updated === false || $this->db->affectedRows() !== 1) {
-                $this->db->transRollback();
-
                 return null;
             }
-
-            return $row;
         } finally {
             // Always close the transaction, even when a query fails or the
             // reservation cannot be confirmed.
-            $this->db->transComplete();
+            $committed = $this->db->transComplete();
         }
+
+        return $committed ? $row : null;
     }
 
     /**

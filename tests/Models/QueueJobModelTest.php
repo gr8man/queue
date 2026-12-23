@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace Tests\Models;
 
+use CodeIgniter\Database\BaseBuilder;
 use CodeIgniter\Queue\Entities\QueueJob;
 use CodeIgniter\Queue\Enums\Status;
 use CodeIgniter\Queue\Models\QueueJobModel;
@@ -156,12 +157,24 @@ final class QueueJobModelTest extends TestCase
 
     public function testPopWithLockRollsBackAndReturnsNullWhenUpdateFails(): void
     {
-        $existing = model(QueueJobModel::class);
-        $model    = $this->getMockBuilder(QueueJobModel::class)
-            ->setConstructorArgs([$existing->db])
+        $existing    = model(QueueJobModel::class);
+        $builderMock = $this->getMockBuilder(BaseBuilder::class)
+            ->setConstructorArgs(['queue_jobs', $existing->db])
             ->onlyMethods(['update'])
             ->getMock();
-        $model->method('update')->willReturn(false);
+        $builderMock->method('update')->willReturn(false);
+
+        $model = $this->getMockBuilder(QueueJobModel::class)
+            ->setConstructorArgs([$existing->db])
+            ->onlyMethods(['builder'])
+            ->getMock();
+
+        $callCount = 0;
+        $model->method('builder')->willReturnCallback(static function () use (&$callCount, $existing, $builderMock): BaseBuilder {
+            $callCount++;
+
+            return $callCount === 1 ? $existing->builder() : $builderMock;
+        });
 
         $method = $this->getPrivateMethodInvoker($model, 'popWithLock');
         $result = $method('queue1', ['default']);
@@ -174,18 +187,26 @@ final class QueueJobModelTest extends TestCase
         ]);
     }
 
-    public function testPopWithLockRollsBackAndReturnsNullWhenAffectedRowsIsNotOne(): void
+    public function testPopWithLockReturnsNullWhenRowWasAlreadyClaimed(): void
     {
         $existing = model(QueueJobModel::class);
         $model    = $this->getMockBuilder(QueueJobModel::class)
             ->setConstructorArgs([$existing->db])
-            ->onlyMethods(['update'])
+            ->onlyMethods(['builder'])
             ->getMock();
-        $model->method('update')->willReturnCallback(static function () use ($model): bool {
-            // Update 0 rows so affectedRows() is 0 instead of 1
-            $model->db->table('queue_jobs')->where('id', 999999)->update(['status' => 99]);
 
-            return true;
+        $callCount = 0;
+        $model->method('builder')->willReturnCallback(static function () use (&$callCount, $existing): BaseBuilder {
+            $callCount++;
+
+            if ($callCount === 2) {
+                // Simulate another worker claiming the row between SELECT and UPDATE.
+                $existing->db->table('queue_jobs')
+                    ->where('id', 2)
+                    ->update(['status' => Status::RESERVED->value]);
+            }
+
+            return $existing->builder();
         });
 
         $method = $this->getPrivateMethodInvoker($model, 'popWithLock');
@@ -195,7 +216,41 @@ final class QueueJobModelTest extends TestCase
         $this->assertSame(0, $this->getPrivateProperty($model->db, 'transDepth'));
         $this->seeInDatabase('queue_jobs', [
             'id'     => 2,
-            'status' => Status::PENDING->value,
+            'status' => Status::RESERVED->value,
         ]);
+    }
+
+    public function testPopWithLockReturnsNullWhenTransCompleteFails(): void
+    {
+        $existing = model(QueueJobModel::class);
+        $model    = $this->getMockBuilder(QueueJobModel::class)
+            ->setConstructorArgs([$existing->db])
+            ->onlyMethods(['builder'])
+            ->getMock();
+
+        $callCount = 0;
+        $model->method('builder')->willReturnCallback(function () use (&$callCount, $existing): BaseBuilder {
+            $callCount++;
+
+            if ($callCount === 2) {
+                $this->setPrivateProperty($existing->db, 'transFailure', true);
+            }
+
+            return $existing->builder();
+        });
+
+        try {
+            $method = $this->getPrivateMethodInvoker($model, 'popWithLock');
+            $result = $method('queue1', ['default']);
+
+            $this->assertNull($result);
+            $this->assertSame(0, $this->getPrivateProperty($model->db, 'transDepth'));
+            $this->seeInDatabase('queue_jobs', [
+                'id'     => 2,
+                'status' => Status::PENDING->value,
+            ]);
+        } finally {
+            $this->setPrivateProperty($existing->db, 'transFailure', false);
+        }
     }
 }
