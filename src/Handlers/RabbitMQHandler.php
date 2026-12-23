@@ -485,8 +485,9 @@ class RabbitMQHandler extends BaseHandler
             $this->purgeQueueIfExists($this->getQueueName($queue, $priority));
         }
 
-        // Purge the pre-priority delay queue so jobs scheduled before the
+        // Temporary: purge the pre-priority delay queue so jobs scheduled before
         // per-priority delay queues were introduced cannot leak after a clear.
+        // Should be removed in a future release (can collide with queues like "emails_high").
         $this->purgeQueueIfExists($this->getLegacyDelayQueueName($queue));
     }
 
